@@ -1004,6 +1004,18 @@ static dt_noiseprofile_t _denoiseprofile_auto_profile(const dt_iop_module_t *m, 
     }
     last = current;
   }
+  // without a measured profile for this ISO use the one the DNG carries
+  const dt_image_t *img = &m->dev->image_storage;
+  if(!*autodetected && img->has_dng_noise_profile)
+  {
+    interpolated.iso = img->exif_iso;
+    for(int c = 0; c < 3; c++)
+    {
+      interpolated.a[c] = img->dng_noise_a[c];
+      interpolated.b[c] = img->dng_noise_b[c];
+    }
+    *autodetected = TRUE;
+  }
   g_list_free_full(profiles, dt_noiseprofile_free);
   return interpolated;
 }

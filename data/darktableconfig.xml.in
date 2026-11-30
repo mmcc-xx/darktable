@@ -560,7 +560,7 @@
     <type>bool</type>
     <default>false</default>
     <shortdescription>OpenCL fast mode</shortdescription>
-    <longdescription>if set the OpenCL compiler uses aggressive optimizing for better performance with reduced precision so more differences between CPU and OpenCL are expected.</longdescription>
+    <longdescription>if set the OpenCL compiler generates slightly faster code with reduced precision so more differences between CPU and OpenCL are expected.</longdescription>
   </dtconfig>
   <dtconfig prefs="processing" section="opencl" capability="opencl">
     <name>opencl_scheduling_profile</name>
@@ -1651,6 +1651,13 @@
     <default>&lt;b&gt;$(FILE_NAME).$(FILE_EXTENSION)&lt;/b&gt;$(NL)$(EXIF.DATE.REGIONAL) $(EXIF.TIME.REGIONAL) $(GPS.LOCATION.ICON) $(EXIF.FLASH.ICON)$(NL)&lt;b&gt;$(EXIF.EXPOSURE)&lt;/b&gt; • &lt;b&gt;f/$(EXIF.APERTURE)&lt;/b&gt; • &lt;b&gt;$(EXIF.FOCAL.LENGTH)&lt;/b&gt;mm • ISO &lt;b&gt;$(EXIF.ISO)&lt;/b&gt;</default>
     <shortdescription>pattern for the thumbnail tooltip (empty to disable)</shortdescription>
     <longdescription>see manual to know all the tags you can use.</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>plugins/lighttable/thumbnail_history_tooltip_max</name>
+    <type min="0" max="1000">int</type>
+    <default>20</default>
+    <shortdescription>maximum number of history items in the thumbnail tooltip</shortdescription>
+    <longdescription>the history tooltip of a thumbnail shows only the most recent items, followed by the number of items left out. 0 shows all items.</longdescription>
   </dtconfig>
   <dtconfig>
     <name>pressure_sensitivity</name>
@@ -2812,6 +2819,13 @@
     <default>main</default>
     <shortdescription>spektrafilm data repository ref</shortdescription>
     <longdescription>tag or branch to read the spektrafilm data packs from. a tag is preferable where one exists: an immutable ref is what lets an old edit fetch the exact spectral table it was developed against, where a branch hands over whatever is current.</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>plugins/darkroom/spektrafilm/default_pack</name>
+    <type>string</type>
+    <default></default>
+    <shortdescription>spektrafilm default data pack</shortdescription>
+    <longdescription>pack hash or table hash, as 8 hex digits, of an installed spektrafilm data pack that new edits use instead of the usual default. only installed packs are used; nothing is downloaded for it. edits that already record a pack are not affected. a pack under spektrafilm/packs that the data repository's manifest does not list is only used while this names it. leave empty for the usual default.</longdescription>
   </dtconfig>
   <dtconfig>
     <name>plugins/darkroom/denoiseprofile/show_compute_variance_mode</name>
@@ -4564,6 +4578,27 @@
     <longdescription>maximum height the snapshots list in darkroom will grow to before scrolling</longdescription>
   </dtconfig>
   <dtconfig>
+    <name>plugins/darkroom/snapshots/sidebyside</name>
+    <type>bool</type>
+    <default>false</default>
+    <shortdescription>snapshot side-by-side</shortdescription>
+    <longdescription>show snapshots and compared history steps side by side instead of overlaid with a split line</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>plugins/darkroom/snapshots/vertical</name>
+    <type>bool</type>
+    <default>true</default>
+    <shortdescription>snapshot split is vertical</shortdescription>
+    <longdescription>split the comparison left/right instead of top/bottom</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>plugins/darkroom/snapshots/inverted</name>
+    <type>bool</type>
+    <default>false</default>
+    <shortdescription>snapshot sides swapped</shortdescription>
+    <longdescription>show the snapshot on the opposite side of the split</longdescription>
+  </dtconfig>
+  <dtconfig>
     <name>plugins/lighttable/style/windowheight</name>
     <type>int</type>
     <default>400</default>
@@ -4604,6 +4639,13 @@
     <default>false</default>
     <shortdescription>whether to expand the curve graph</shortdescription>
     <longdescription>this is just to store whether to show the curve graph or not</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>plugins/darkroom/contrastntexture/expand_gain_graph</name>
+    <type>bool</type>
+    <default>false</default>
+    <shortdescription>whether to expand the total gain graph</shortdescription>
+    <longdescription>this is just to store whether to show the gain graph of contrast and texture or not</longdescription>
   </dtconfig>
   <dtconfig>
     <name>plugins/darkroom/agx/curve_graph_height</name>

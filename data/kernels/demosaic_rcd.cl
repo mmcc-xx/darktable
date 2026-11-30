@@ -17,7 +17,7 @@
 */
 
 #include "common.h"
-#pragma OPENCL FP_CONTRACT ON
+#pragma OPENCL FP_CONTRACT OFF
 
 /** Correct index into "half-width" cl_mem buffers if the buffer has an odd width
     is not a simple idx-full / 2!
@@ -125,6 +125,16 @@ __kernel void rcd_step_2(global float *lpf, global float *cfa, const int w, cons
     + 0.25f * (cfa[idx - w - 1] + cfa[idx - w + 1] + cfa[idx + w - 1] + cfa[idx + w + 1]);
 }
 
+// see comments in cpu code
+static inline float _cardinal_eps(const float grad)
+{
+  const float flat_end = eps + 1e-4f;
+  const float edge_start = eps + 1e-3f;
+  const float t = fp32_div(grad - flat_end, edge_start - flat_end);
+  const float u = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+  return eps * (1.0f - u * u * (3.0f - 2.0f * u));
+}
+
 // Step 3: Populate the green channel at blue and red CFA positions
 __kernel void rcd_step_3(global float *lpf, global float *cfa, global float *rgb1, global float *VH_Dir, const int w, const int height, const unsigned int filters)
 {
@@ -152,17 +162,18 @@ __kernel void rcd_step_3(global float *lpf, global float *cfa, global float *rgb
 
   const float lfpi = lpf[lidx];
   // Cardinal pixel estimations
-  const float N_Est = fp32_div(cfa[idx - w] * (lfpi + lfpi), eps + lfpi + lpf[lidx - hw2]);
-  const float S_Est = fp32_div(cfa[idx + w] * (lfpi + lfpi), eps + lfpi + lpf[lidx + hw2]);
-  const float W_Est = fp32_div(cfa[idx - 1] * (lfpi + lfpi), eps + lfpi + lpf[lidx - 1]);
-  const float E_Est = fp32_div(cfa[idx + 1] * (lfpi + lfpi), eps + lfpi + lpf[lidx + 1]);
+  const float cardinal_eps = _cardinal_eps(fmax(fmax(fmax(N_Grad, S_Grad), W_Grad), E_Grad));
+  const float N_Est = fp32_div(cfa[idx - w] * (lfpi + lfpi + cardinal_eps), eps + lfpi + lpf[lidx - hw2]);
+  const float S_Est = fp32_div(cfa[idx + w] * (lfpi + lfpi + cardinal_eps), eps + lfpi + lpf[lidx + hw2]);
+  const float W_Est = fp32_div(cfa[idx - 1] * (lfpi + lfpi + cardinal_eps), eps + lfpi + lpf[lidx - 1]);
+  const float E_Est = fp32_div(cfa[idx + 1] * (lfpi + lfpi + cardinal_eps), eps + lfpi + lpf[lidx + 1]);
 
   // Vertical and horizontal estimations
   const float V_Est = fp32_div(S_Grad * N_Est + N_Grad * S_Est, N_Grad + S_Grad);
   const float H_Est = fp32_div(W_Grad * E_Est + E_Grad * W_Est, E_Grad + W_Grad);
 
   // G@B and G@R interpolation
-  rgb1[idx] = mix(V_Est, H_Est, clipf(VH_Disc));
+  rgb1[idx] = dt_mix(V_Est, H_Est, clipf(VH_Disc));
 }
 
 // Step 4.0: Calculate the square of the P/Q diagonals color difference high pass filter
@@ -232,7 +243,7 @@ __kernel void rcd_step_4_2(global float *PQ_dir, global float *rgb0, global floa
   const float P_Est = fp32_div(NW_Grad * SE_Est + SE_Grad * NW_Est, NW_Grad + SE_Grad);
   const float Q_Est = fp32_div(NE_Grad * SW_Est + SW_Grad * NE_Est, NE_Grad + SW_Grad);
 
-  rgbc[idx]= rgb1[idx] + mix(P_Est, Q_Est, clipf(PQ_Disc));
+  rgbc[idx]= rgb1[idx] + dt_mix(P_Est, Q_Est, clipf(PQ_Disc));
 }
 
 // Step 4.3: Populate the red and blue channels at green CFA positions
@@ -287,7 +298,7 @@ __kernel void rcd_step_4_3(global float *VH_dir, global float *rgb0, global floa
     const float H_Est = fp32_div(E_Grad * W_Est + W_Grad * E_Est, E_Grad + W_Grad);
 
     // R@G and B@G interpolation
-    rgbc[idx] = rgb1[idx] + mix(V_Est, H_Est, clipf(VH_Disc));
+    rgbc[idx] = rgb1[idx] + dt_mix(V_Est, H_Est, clipf(VH_Disc));
   }
 }
 
@@ -308,9 +319,9 @@ __kernel void write_blended_dual(__read_only image2d_t high,
 
   const float4 high_val = Areadpixel(high, col, row);
   const float4 low_val = Areadpixel(low, col, row);
-  const float4 blender = (float4)clipf(mask[mad24(row, w, col)]);
-  float4 data = mix(low_val, high_val, blender);
-  data.w = showmask ? blender.x : 0.0f;
+  const float blender = clipf(mask[mad24(row, w, col)]);
+  float4 data = dt_mix4(low_val, high_val, blender);
+  data.w = showmask ? blender : 0.0f;
   write_imagef(out, (int2)(col, row), data);
 }
 

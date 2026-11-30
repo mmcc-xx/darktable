@@ -375,7 +375,7 @@ static float _calc_refavg(read_only image2d_t in,
   }
 
   for(int c = 0; c < 3; c++)
-    mean[c] = cnt[c] > 0 ? cbrt(fp32_div(correction[c] * mean[c], (float)cnt[c])) : 0.0f;
+    mean[c] = cnt[c] > 0 ? cbrt_refined(fp32_div(correction[c] * mean[c], (float)cnt[c])) : 0.0f;
 
   float croot_refavg[3] = { 0.5f * (mean[1] + mean[2]), 0.5f * (mean[0] + mean[2]), 0.5f * (mean[0] + mean[1])};
   int color = fcol(row, col, filters, xtrans);
@@ -498,7 +498,7 @@ kernel void highlights_opposed(read_only image2d_t in,
 // linear raws, see _process_linear_opposed() in src/iop/hlreconstruct/opposed.c
 static float _calc_linear_refavg(const float4 pixel, const int color)
 {
-  const float ins[3] = { cbrt(fmax(0.0f, pixel.x)), cbrt(fmax(0.0f, pixel.y)), cbrt(fmax(0.0f, pixel.z)) };
+  const float ins[3] = { cbrt_refined(fmax(0.0f, pixel.x)), cbrt_refined(fmax(0.0f, pixel.y)), cbrt_refined(fmax(0.0f, pixel.z)) };
   const float opp[3] = { 0.5f*(ins[1]+ins[2]), 0.5f*(ins[0]+ins[2]), 0.5f*(ins[0]+ins[1]) };
   return fcube(opp[color]);
 }
@@ -954,7 +954,7 @@ remosaic_and_replace(read_only image2d_t input,
 
   const float corrections[4] = { center.x * wb[0], center.y * wb[1], center.z * wb[2], 0.0f};
   const float correction = fmax(corrections[c], 0.0f);
-  write_imagef(output, (int2)(j, i), (float4)(mix(pix_in, correction, opacity), 0.0f, 0.0f, 0.0f));
+  write_imagef(output, (int2)(j, i), (float4)(dt_mix(pix_in, correction, opacity), 0.0f, 0.0f, 0.0f));
 }
 
 kernel void
@@ -968,19 +968,20 @@ box_blur_5x5(read_only image2d_t in,
 
   if(x >= width || y >= height) return;
 
-  float4 acc = 0.f;
+  // like dt_box_mean() on the CPU, average only the pixels inside the image
+  // instead of repeating the edge ones
+  const int row_min = max(y - 2, 0);
+  const int row_max = min(y + 2, height - 1);
+  const int col_min = max(x - 2, 0);
+  const int col_max = min(x + 2, width - 1);
 
-  for(int ii = -2; ii < 3; ++ii)
-  {
-    for(int jj = -2; jj < 3; ++jj)
-    {
-      const int row = clamp(y + ii, 0, height - 1);
-      const int col = clamp(x + jj, 0, width - 1);
+  float4 acc = 0.f;
+  for(int row = row_min; row <= row_max; ++row)
+    for(int col = col_min; col <= col_max; ++col)
       acc += fmax(0.0f, Areadpixel(in, col, row));
-    }
-  }
-  acc *= 0.04f;
-  write_imagef(out, (int2)(x, y), acc);
+
+  const int hits = (row_max - row_min + 1) * (col_max - col_min + 1);
+  write_imagef(out, (int2)(x, y), fp32_div_4(acc, (float4)hits));
 }
 
 
@@ -1286,7 +1287,7 @@ lookup_unbounded_twosided(read_only image2d_t lut, const float x, constant float
       // lut lookup
       const int xi = clamp((int)(x * 0x10000ul), 0, 0xffff);
       const int2 p = (int2)((xi & 0xff), (xi >> 8));
-      return read_imagef(lut, sampleri, p).x;
+      return Areadsingle(lut, p.x, p.y);
     }
     else
     {
@@ -1313,9 +1314,9 @@ lerp_lookup_unbounded0(read_only image2d_t lut, const float x, global const floa
       const float f = ft - t;
       const int2 p1 = (int2)((t & 0xff), (t >> 8));
       const int2 p2 = (int2)(((t + 1) & 0xff), ((t + 1) >> 8));
-      const float l1 = read_imagef(lut, sampleri, p1).x;
-      const float l2 = read_imagef(lut, sampleri, p2).x;
-      return l1 * (1.0f - f) + l2 * f;
+      const float l1 = Areadsingle(lut, p1.x, p1.y);
+      const float l2 = Areadsingle(lut, p2.x, p2.y);
+      return dt_mix(l1, l2, f);
     }
     else return a[1] * dtcl_pow(x*a[0], a[2]);
   }
@@ -1378,7 +1379,7 @@ colorin_unbound (read_only image2d_t in, write_only image2d_t out, const int wid
   if(x >= width || y >= height) return;
 
   const float4 corval = (const float4)(corr[0], corr[1], corr[2], corr[3]);
-  float4 pixel = corval * readpixel(in, x, y);
+  float4 pixel = corval * Areadpixel(in, x, y);
   const float alpha = pixel.w;
 
   float cam[3], XYZ[3];
@@ -1465,7 +1466,7 @@ colorin_clut(read_only image2d_t in, write_only image2d_t out, const int width, 
   if(x >= width || y >= height) return;
 
   const float4 corval = (const float4)(corr[0], corr[1], corr[2], corr[3]);
-  const float4 raw = readpixel(in, x, y);
+  const float4 raw = Areadpixel(in, x, y);
   float4 pixel = dt_lut3d_tetrahedral(clip4(corval * raw), clut, level);
   pixel.w = raw.w;
   write_imagef(out, (int2)(x, y), pixel);
@@ -1485,7 +1486,7 @@ colorin_clipping (read_only image2d_t in, write_only image2d_t out, const int wi
   if(x >= width || y >= height) return;
 
   const float4 corval = (const float4)(corr[0], corr[1], corr[2], corr[3]);
-  float4 pixel = corval * readpixel(in, x, y);
+  float4 pixel = corval * Areadpixel(in, x, y);
   const float alpha = pixel.w;
 
   float cam[3], RGB[3], XYZ[3];
@@ -1588,7 +1589,7 @@ colorin_rgb (read_only image2d_t in, write_only image2d_t out, const int width, 
   if(x >= width || y >= height) return;
 
   const float4 corval = (const float4)(corr[0], corr[1], corr[2], corr[3]);
-  const float4 input = readpixel(in, x, y);
+  const float4 input = Areadpixel(in, x, y);
   float4 pixel = corval * input;
   const float alpha = input.w;
 
@@ -1777,7 +1778,7 @@ colorcorrection (read_only image2d_t in, write_only image2d_t out, const int wid
 
   if(x >= width || y >= height) return;
 
-  float4 pixel = readpixel(in, x, y);
+  float4 pixel = Areadpixel(in, x, y);
   pixel.y = saturation*(pixel.y + pixel.x * a_scale + a_base);
   pixel.z = saturation*(pixel.z + pixel.x * b_scale + b_base);
   write_imagef (out, (int2)(x, y), pixel);
@@ -2430,14 +2431,14 @@ static inline float _get_image_channel(read_only image2d_t in,
 #define MAX_HALF_FILTER_WIDTH 3
 #define MAX_KERNEL_REQ ((2 * (MAX_HALF_FILTER_WIDTH) + 3) & (~3))
 
-float interpolation_compute_single(read_only image2d_t in,
-                                   const int itor_mode,
-                                   const int itor_width,
-                                   const float x,
-                                   const float y,
-                                   const int width,
-                                   const int height,
-                                   const int channel)
+static float _compute_single(read_only image2d_t in,
+                             const int itor_mode,
+                             const int itor_width,
+                             const float x,
+                             const float y,
+                             const int width,
+                             const int height,
+                             const int channel)
 {
   float kernelh[MAX_KERNEL_REQ];
   float kernelv[MAX_KERNEL_REQ];
@@ -2491,8 +2492,9 @@ static inline void _lens_grid_sample(global const float *grid, const int x, cons
 {
   const int i = x / step;
   const int j = y / step;
-  const float tx = (float)(x - i * step) / (float)step;
-  const float ty = (float)(y - j * step) / (float)step;
+  // for some steps like 3 we need a precise division
+  const float tx = fp32_div((float)(x - i * step), (float)step);
+  const float ty = fp32_div((float)(y - j * step), (float)step);
   global const float *p00 = grid + (j * gwidth + i) * stride;
   global const float *p01 = p00 + gwidth * stride;
   for(int n = 0; n < count; n++)
@@ -2506,7 +2508,10 @@ static inline void _lens_grid_sample(global const float *grid, const int x, cons
 /* lens plugin: a lensfun coordinate relative to the input, held inside it as
    in the CPU path of src/iop/lens.cc. Coordinates past the edge sample the
    edge pixel there; mirroring the taps alone would reflect them back into the
-   image. fmin() and fmax() also map NaN to an edge as the CPU path does. */
+   image.
+   Using fmin() and fmax() to map NaN to an edge (as the CPU path does) is not
+   safe as this depends on compiler flags.
+*/
 static inline float _lens_coord(const float v, const int offset, const int size)
 {
   return fmax(fmin(v - (float)offset, (float)size - 1.0f), 0.0f);
@@ -2628,7 +2633,7 @@ lens_distort_bicubic (read_only image2d_t in,
 
   float rx, ry;
   int tx, ty;
-  float sum, weight;
+  float sum;
   float2 sum2;
   float ppi[6];
   _lens_grid_sample(pi, x, y, step, gwidth, 6, 6, ppi);
@@ -2653,7 +2658,6 @@ lens_distort_bicubic (read_only image2d_t in,
   ty = floor(ry);
 
   sum = 0.0f;
-  weight = 0.0f;
   for(int jj = 1 - kwidth; jj <= kwidth; jj++)
     for(int ii= 1 - kwidth; ii <= kwidth; ii++)
   {
@@ -2665,9 +2669,8 @@ lens_distort_bicubic (read_only image2d_t in,
     float w = wx * wy;
 
     sum += Areadpixel(in, clip_mirror(i, iwidth-1), clip_mirror(j, iheight-1)).x * w;
-    weight += w;
   }
-  pixel.x = sum/weight;
+  pixel.x = sum;
 
   rx = _lens_coord(ppi[2], roi_in_x, iwidth);
   ry = _lens_coord(ppi[3], roi_in_y, iheight);
@@ -2675,7 +2678,6 @@ lens_distort_bicubic (read_only image2d_t in,
   ty = floor(ry);
 
   sum2 = (float2)0.0f;
-  weight = 0.0f;
   for(int jj = 1 - kwidth; jj <= kwidth; jj++)
     for(int ii= 1 - kwidth; ii <= kwidth; ii++)
   {
@@ -2687,9 +2689,8 @@ lens_distort_bicubic (read_only image2d_t in,
     float w = wx * wy;
 
     sum2 += Areadpixel(in, clip_mirror(i, iwidth-1), clip_mirror(j, iheight-1)).yw * w;
-    weight += w;
   }
-  pixel.yw = sum2/weight;
+  pixel.yw = sum2;
 
   rx = _lens_coord(ppi[4], roi_in_x, iwidth);
   ry = _lens_coord(ppi[5], roi_in_y, iheight);
@@ -2697,7 +2698,6 @@ lens_distort_bicubic (read_only image2d_t in,
   ty = floor(ry);
 
   sum = 0.0f;
-  weight = 0.0f;
   for(int jj = 1 - kwidth; jj <= kwidth; jj++)
     for(int ii= 1 - kwidth; ii <= kwidth; ii++)
   {
@@ -2709,9 +2709,8 @@ lens_distort_bicubic (read_only image2d_t in,
     float w = wx * wy;
 
     sum += Areadpixel(in, clip_mirror(i, iwidth-1), clip_mirror(j, iheight-1)).z * w;
-    weight += w;
   }
-  pixel.z = sum/weight;
+  pixel.z = sum;
 
   pixel = all(isfinite(pixel.xyz)) ? pixel : (float4)0.0f;
   write_ipixel(out, (int2)(x, y), pixel);
@@ -2784,7 +2783,9 @@ lens_distort_lanczos2 (read_only image2d_t in,
     sum += Areadpixel(in, clip_mirror(i, iwidth-1), clip_mirror(j, iheight-1)).x * w;
     weight += w;
   }
-  pixel.x = sum/weight;
+  // we also do so in CPU code - multiply by 1/norm - let's agree on one way
+  weight = fp32_div(1.0f, weight);
+  pixel.x = sum * weight;
 
 
   rx = _lens_coord(ppi[2], roi_in_x, iwidth);
@@ -2807,7 +2808,8 @@ lens_distort_lanczos2 (read_only image2d_t in,
     sum2 += Areadpixel(in, clip_mirror(i, iwidth-1), clip_mirror(j, iheight-1)).yw * w;
     weight += w;
   }
-  pixel.yw = sum2/weight;
+  weight = fp32_div(1.0f, weight);
+  pixel.yw = sum2 * weight;
 
   rx = _lens_coord(ppi[4], roi_in_x, iwidth);
   ry = _lens_coord(ppi[5], roi_in_y, iheight);
@@ -2829,7 +2831,8 @@ lens_distort_lanczos2 (read_only image2d_t in,
     sum += Areadpixel(in, clip_mirror(i, iwidth-1), clip_mirror(j, iheight-1)).z * w;
     weight += w;
   }
-  pixel.z = sum/weight;
+  weight = fp32_div(1.0f, weight);
+  pixel.z = sum * weight;
 
   pixel = all(isfinite(pixel.xyz)) ? pixel : (float4)0.0f;
   write_ipixel(out, (int2)(x, y), pixel);
@@ -2892,7 +2895,8 @@ lens_distort_lanczos3 (read_only image2d_t in, write_only image2d_t out, const i
     sum += Areadpixel(in, clip_mirror(i, iwidth-1), clip_mirror(j, iheight-1)).x * w;
     weight += w;
   }
-  pixel.x = sum/weight;
+  weight = fp32_div(1.0f, weight);
+  pixel.x = sum * weight;
 
   rx = _lens_coord(ppi[2], roi_in_x, iwidth);
   ry = _lens_coord(ppi[3], roi_in_y, iheight);
@@ -2914,7 +2918,8 @@ lens_distort_lanczos3 (read_only image2d_t in, write_only image2d_t out, const i
     sum2 += Areadpixel(in, clip_mirror(i, iwidth-1), clip_mirror(j, iheight-1)).yw * w;
     weight += w;
   }
-  pixel.yw = sum2/weight;
+  weight = fp32_div(1.0f, weight);
+  pixel.yw = sum2 * weight;
 
   rx = _lens_coord(ppi[4], roi_in_x, iwidth);
   ry = _lens_coord(ppi[5], roi_in_y, iheight);
@@ -2936,7 +2941,8 @@ lens_distort_lanczos3 (read_only image2d_t in, write_only image2d_t out, const i
     sum += Areadpixel(in, clip_mirror(i, iwidth-1), clip_mirror(j, iheight-1)).z * w;
     weight += w;
   }
-  pixel.z = sum/weight;
+  weight = fp32_div(1.0f, weight);
+  pixel.z = sum * weight;
 
   pixel = all(isfinite(pixel.xyz)) ? pixel : (float4)0.0f;
   write_ipixel(out, (int2)(x, y), pixel);
@@ -3146,8 +3152,9 @@ ashift_lanczos2(read_only image2d_t in,
     weight += w;
   }
 
+  weight = fp32_div(1.0f, weight);
   pixel = (tx >= -1 && ty >= -1 && tx < iwidth && ty < iheight)
-        ? pixel/weight
+        ? pixel * weight
         : (float4)0.0f;
 
   write_ipixel(out, (int2)(x, y), pixel);
@@ -3223,8 +3230,10 @@ ashift_lanczos3(read_only image2d_t in,
       weight += w;
     }
   }
+
+  weight = fp32_div(1.0f, weight);
   pixel = (tx >= -1 && ty >= -1 && tx < iwidth && ty < iheight)
-          ? pixel/weight
+          ? pixel * weight
           : (float4)0.0f;
 
   write_ipixel(out, (int2)(x, y), pixel);
@@ -3236,18 +3245,18 @@ float _calc_vignette_spline(const float radius,
 {
   if(radius >= 1.0f) return spline[splinesize-1];
 
-  const float r = radius * (float)(splinesize-1 - 1);
+  const float r = radius * (float)(splinesize-1);
+  const float frac = r - trunc(r);
   const int i = (int)r;
-  const float frac = r - (float)i;
 
   const float p0 = spline[i];
-  return p0 + (spline[i+1] - p0) * frac;
+  return fma(spline[i+1] - p0, frac, p0);
 }
 
-float _interpolate_linear_spline(global float *xi,
-                                 global float *yi,
-                                 const int ni,
-                                 const float x)
+float _linear_spline(global float *xi,
+                     global float *yi,
+                     const int ni,
+                     const float x)
 {
   if(x < xi[0]) return yi[0];
   for(int i = 1; i < ni; i++)
@@ -3283,8 +3292,7 @@ kernel void md_vignette(read_only image2d_t in,
 
   const float cx = ((float)(roix + x) - w2);
   const float cy = ((float)(roiy + y) - h2);
-  const float4 spline =
-    _interpolate_linear_spline(knots_vig, vig, knots, r * hypot(cx, cy));
+  const float4 spline = _linear_spline(knots_vig, vig, knots, r * _radius_hypotf(cx, cy));
 
   float4 pixel  = Areadpixel(in, x, y);
   float mask = pixel.w;
@@ -3315,7 +3323,7 @@ kernel void lens_man_vignette(read_only image2d_t in,
 
   const float dx = ((float)(roix + x) - w2);
   const float dy = ((float)(roiy + y) - h2);
-  const float radius = hypot(dx, dy) * inv_maxr;
+  const float radius = _radius_hypotf(dx, dy) * inv_maxr;
   const float4 val = fmax(0.0f, intensity * _calc_vignette_spline(radius, spline, splinesize));
 
   float4 pixel  = Areadpixel(in, x, y);
@@ -3379,19 +3387,17 @@ kernel void md_lens_correction(read_only image2d_t in,
   const float iscale = fp32_div(1.0f, scale);
   const float cx = ((float)(roox + x) - w2) * iscale;
   const float cy = ((float)(rooy + y) - h2) * iscale;
-  const float radius = r * hypot(cx, cy);
+  const float radius = r * _radius_hypotf(cx, cy);
   const float limw = (float)iwidth - 1.0f;
   const float limh = (float)iheight - 1.0f;
   float output[4];
   for(int c = 0; c < 4; c++)
   {
     const int plane = (c == 3 || pass_mode) ? 1 : c;
-    const float dr =
-      _interpolate_linear_spline(knots_dist, &cor_rgb[plane * MAXKNOTS], knots, radius);
+    const float dr = _linear_spline(knots_dist, &cor_rgb[plane * MAXKNOTS], knots, radius);
     const float xs = clamp(fma(dr, cx, w2) - roix, 0.0f, limw);
     const float ys = clamp(fma(dr, cy, h2) - roiy, 0.0f, limh);
-    output[c] = interpolation_compute_single(in, itor_mode, itor_width,
-                                             xs, ys, iwidth, iheight, c);
+    output[c] = _compute_single(in, itor_mode, itor_width, xs, ys, iwidth, iheight, c);
   }
 
   float4 pixel = {output[0], output[1], output[2], output[3]};
@@ -3498,7 +3504,7 @@ monochrome(read_only image2d_t in,
   float filter  = dt_fast_expf(-clipf((fsquare(pixel.y - a) + fsquare(pixel.z - b)) / (2.0f * size)));
   float tt = envelope(pixel.x);
   float t  = tt + (1.0f-tt)*(1.0f-highlights);
-  pixel.x = mix(pixel.x, pixel.x*basep.x/100.0f, t);
+  pixel.x = dt_mix(pixel.x, pixel.x*basep.x/100.0f, t);
   pixel.y = pixel.z = 0.0f;
   write_imagef (out, (int2)(x, y), pixel);
 }
@@ -3515,7 +3521,7 @@ colorout_out_of_gamut(const float rgb[3],
   float scale[3] = { gamut_scale.x, gamut_scale.y, gamut_scale.z };
   if(hdr_transfer == DT_HDR_PQ)
   {
-    for(int c = 0; c < 3; c++) scale[c] = DT_HDR_REFERENCE_WHITE_NITS / DT_HDR_PQ_PEAK_NITS;
+    for(int c = 0; c < 3; c++) scale[c] = DT_HDR_PQ_WHITE_SCALE;
   }
   else if(hdr_transfer != DT_HDR_NONE)
   {
@@ -3603,7 +3609,7 @@ colorout_clut(read_only image2d_t in,
 
   if(x >= width || y >= height) return;
 
-  const float4 Lab = readpixel(in, x, y);
+  const float4 Lab = Areadpixel(in, x, y);
   const float4 coord = clip4((float4)(fp32_div(Lab.x, 100.0f), fp32_div(Lab.y + 128.0f, 255.0f), fp32_div(Lab.z + 128.0f, 255.0f), 0.0f));
   float4 pixel = dt_lut3d_tetrahedral(coord, clut, level);
   pixel.w = Lab.w;

@@ -95,6 +95,13 @@ changes (where available).
   does not manage the colors of the window, darktable converts to the
   display profile as before.
 
+- Wide gamut and HDR display on macOS, in the darkroom, with its
+  snapshots and second window, and in the slideshow. With "follow
+  output peak" on, AgX and sigmoid render for the EDR headroom of the
+  screen, as on the XDR displays of MacBook Pros. Screens without EDR
+  still get wide gamut. Thumbnails, culling and full preview are not
+  shown in wide gamut or HDR.
+
 - New module saturation curve: remaps saturation and brilliance via
   two independent curves plotted against each pixel's own perceptually
   normalized saturation (darktable UCS or JzAzBz): a scene-referred
@@ -131,11 +138,51 @@ changes (where available).
   data. Existing edits are left unchanged; new edits get it by
   default.
 
+- The pixelpipe processing got a load of improvements under the hood:
+  For a better darkroom user responsiveness, a running pipe can be
+  safely interrupted and will restart from cached data, this includes
+  new caches for raster and details masks.
+  As many modules got OpenCL implementations and we have improved OpenCL
+  tiling, the pixelpipe performance has been improved.
+  The internal color math and many module algorithms - both for OpenCL
+  and CPU - have been under review and got significant improvements
+  leading to far less differences between OpenCL and CPU processing
+  and generally to more precise results.
+
 ## UI/UX Improvements
 
 - Added back and forward navigation in collections, with user-assignable
   shortcuts. Navigation remembers collection rules and thumbnail scroll
   positions for up to 32 visits during the current session.
+
+- Added a compare icon to each step of the history module. It shows the
+  image as it was at that step next to the live edit, side by side or
+  as an overlay with a split line, and the live edit stays fully
+  editable while comparing. The mode and rotate buttons of the history
+  toolbar turn the view, and the comparison ends when an edit discards
+  the compared step.
+
+- Added a "commit to history" button and action to the history module.
+  The next change then starts a new history item instead of merging
+  into the current one, so a long series of edits to one module can be
+  saved in increments. The button stays lit until that change is made,
+  and pressing it again cancels.
+
+- The history module no longer shows an on/off icon on each step. A
+  small icon now marks a module that is turned off, always on or
+  deprecated, and the step's tooltip says what the module is.
+
+- Snapshots now leave the image editable, like the history compare. In
+  the side-by-side view clicks go through to the darkroom, and in the
+  overlay only the split line and its rotate handle take input. A click
+  on the split line swaps the two sides, and dragging it off the
+  canvas or under the masks panel ends the comparison. The snapshots
+  module has a rotate button, and the mode and rotate buttons of the
+  snapshots and history modules show the same state.
+
+- The comparison layout (side by side or overlay, and the direction of
+  the split) is remembered across snapshots and sessions, and is shared
+  by the snapshots and history modules.
 
 - The code has received a large set of changes in preparation of the
   Gtk4 migration.
@@ -150,6 +197,10 @@ changes (where available).
 
 - Escape now cancels a mask shape that is being drawn, as a right-click
   does.
+
+- A mask shape that is ready to be placed is no longer drawn in the
+  middle of the image while the pointer is off the canvas. It shows up
+  again under the pointer as soon as the pointer comes back.
 
 - Mask nodes close or outside the image boundaries are now editable.
   When "edit shapes on canvas" is enabled, the node editing area is
@@ -188,7 +239,7 @@ changes (where available).
 - Some safety checks when switching to the quick access panel were
   added.
 
-- On the color equalizer module a new collapside section with the
+- On the color equalizer module a new collapsible section with the
   color sliders has been added.
 
 - The list of color checker charts in the color calibration module now
@@ -222,8 +273,9 @@ changes (where available).
 - In tethering mode, the tethering info bar (located above the live
   camera view) now displays the camera model.
 
-- Pressing ESC or clicking on the dialog X icon (top-right) now exits
-  Darktable instead of launching the previous workspace.
+- On the workspace dialog, pressing ESC or clicking on the dialog X
+  icon (top-right) now exits Darktable instead of launching the
+  previous workspace.
 
 - The settings of the path mask "shrink or grow" (the step per scroll
   tick, the unit, the tracing resolution and the curve smoothing) are
@@ -264,6 +316,13 @@ changes (where available).
   moved into that section, and the headroom fields are grayed out while
   it is off or only one device is in use.
 
+- The temperature sliders of the white balance and color calibration
+  modules now change by 1 mired per scroll step or key press instead
+  of 1 K, so that a step makes a similar visible change at any
+  temperature: about 4 K at 2000 K, 25 K at 5000 K and 100 K at
+  10000 K. As with other sliders, the steps get finer when the slider
+  is zoomed in.
+
 ## Performance Improvements
 
 - New edits convert the input color profile directly to the working RGB
@@ -294,9 +353,6 @@ changes (where available).
 - Add a OpenCL code path to tone equalizer which gives around 6-20x
   faster processing times in comparison to CPU code path, depending on
   CPU & GPU.
-
-- Contrast & texture now runs on OpenCL, so it no longer moves the
-  image back to the CPU in the middle of an otherwise GPU pipeline.
 
 - Highlight reconstruction's inpaint opposed method now runs on OpenCL
   for linear raws, such as sRAW and linear DNG files.
@@ -332,6 +388,16 @@ changes (where available).
   every pixel, so the CPU no longer computes and uploads hundreds of
   megabytes on each run. The correction is also more precise on x86,
   where it could be up to 0.3 px off, or 0.6 px when distorting.
+
+## Documentation updates
+
+- The stable documentation for 5.8 can be found [here](https://docs.darktable.org/usermanual/5.8/en/)
+- The theme has been refreshed: It is more colorful, has better handling of wide screens, a table of contents in the right panel and more tweaks.
+- If you find room for improvement on the manual, you are welcome to open an [issue](https://github.com/darktable-org/dtdocs/issues), post to [pixls.us](https://discuss.pixls.us/c/software/darktable/19), or submit a [PR](https://github.com/darktable-org/dtdocs/pulls) yourself.
+- Translations of the docs are maintained through [weblate](https://hosted.weblate.org/projects/darktable-documentation/). Lots of work has been done, among others Ukranian and French translations have now hit 100%.
+
+
+## Other Changes
 
 - The raw denoise module can now run on the OpenCL device for Bayer
   sensors.
@@ -395,8 +461,6 @@ changes (where available).
   OpenCL devices, like the one macOS provides, are no longer used:
   macOS' one produced wrong exports.
 
-## Other Changes
-
 - AgX and sigmoid now adapt to HDR output, so one edit exports to
   SDR, HLG and PQ alike. HLG output peaks at 1000 nits, and PQ output
   at the new "PQ peak" setting of the export module, 1000 nits by
@@ -456,9 +520,9 @@ changes (where available).
 
 - Added a preference to disable automatic AI model update checks,
   with a manual check button for when it is off.
-  
+
 - Added css classes for individual processing and utility modules to
-  enable styling of individual modules (e.g. coloring the header of 
+  enable styling of individual modules (e.g. coloring the header of
   just the export module to make navigation of the panels easier).
 
 - Added a compression option for the TIFF files written by neural
@@ -478,6 +542,14 @@ changes (where available).
   If one of these new input profiles is selected, the pipe gets its
   data corrected according to DNG specs matching the intended look.
 
+- Improved support for DNGs from smartphones:
+  - The default exposure includes the 'BaselineExposure' of the DNG.
+  - The DNG input profiles interpolate the forward matrix and the
+    'ProfileHueSatMapData' tables for the as-shot white balance.
+  - A single DNG gain map for all photosites is now supported.
+  - Profiled denoise falls back to the 'NoiseProfile' of the DNG when
+    no measured profile is available.
+
 - darktable now takes the display profile from the system. The
   darkroom's display profile selectors and lighttable's "set display
   profile" button have been removed, and earlier selections are no
@@ -487,7 +559,8 @@ changes (where available).
 
 - On Windows, darktable uses the profile that Windows assigns to the
   monitor, or sRGB when Windows reports none. On macOS, darktable
-  renders to sRGB and macOS converts to the screen.
+  renders to sRGB and macOS converts to the screen, except for the
+  wide gamut and HDR display described above.
 
 - A new "convert to the display profile in darktable" preference is a
   workaround for compositor or driver bugs. With it, darktable does not
@@ -536,6 +609,9 @@ changes (where available).
     cldevice_v7_XXXX_nocl=
       List of modules that will not process it's OpenCL code.
   OpenCL fast/default kernels are cached at different locations.
+
+- The OpenCL code base has been tuned for precision at many places leading to
+  smaller differences between CPU and GPU processing.
 
 - The aspect ratio chosen on the camera is now applied as a crop when
   the raw was left uncropped, so a frame shot at 1:1 or 16:9 opens
@@ -619,6 +695,9 @@ changes (where available).
 
 ## Bug Fixes
 
+- Fixed lighttable previews appearing soft at 100% when an image was
+  positioned at a fractional offset.
+
 - Fixed bands of slightly wrong colors in images demosaiced with AMaZE
   whose height or width is 1 to 15 pixels more than a multiple of 128.
 
@@ -628,6 +707,8 @@ changes (where available).
 - Upscaled exports no longer show shifted bands where they were
   processed in tiles, and the upscale now runs on OpenCL when it fits
   the device.
+
+- Fixed a crash in noise profile lookup due to missing thread safety.
 
 - Fixed Lightroom develop import which was not done. Only the tags,
   color labels, stars where imported.
@@ -684,6 +765,18 @@ changes (where available).
 - Fixed color harmonizer's auto-detect harmony applying the hue
   histogram of the previously viewed image after switching images in the
   darkroom.
+
+- Color harmonizer no longer tears hue gradients apart where they cross
+  the boundary between two harmony nodes. Colors there now blend smoothly
+  between the two pulls, and CPU and OpenCL processing agree on them.
+  Edits made with earlier versions change slightly near these
+  boundaries.
+
+- Color harmonizer no longer pushes saturated colors out of the working
+  gamut. Dark, saturated colors moved to a new hue could turn into
+  isolated bright specks, which CPU and OpenCL processing also rendered
+  differently. Edits made with earlier versions lose a little saturation
+  where colors were pushed past the gamut boundary.
 
 - Entering the darkroom no longer expands one instance of a module
   while a different instance of it holds the focus. The instance that
@@ -874,6 +967,8 @@ changes (where available).
 
 - Fixed various interpolating issues at top & lest image border.
 
+- Fixed calculation of green data at R/B photosites in RCD demosaicer.
+
 - Fixed a bug in OpenCL demosaicer leading to slighly increased chroma
   differences compared with CPU code.
 
@@ -1053,6 +1148,9 @@ changes (where available).
   Edits using anisotropy may now look slightly different when exported
   without OpenCL.
 
+- Fixed tether live view reallocating preview every frame and
+  refreshing the histogram and full camera config on every update.
+
 - Fixed workspace discovery truncating names at the first '.' in the
   database filename (for example library-client.v2.db was shown as
   "client"), which could open or delete the wrong database. Workspace
@@ -1086,6 +1184,9 @@ changes (where available).
   as sRAW and linear DNG, taking the clipped areas of every channel
   from the red channel alone.
 
+- Fixed collections operator filters (e.g. rating `>=1`) being rewritten
+  to the single visible value when pressing Enter.
+
 - Fixed floating-point raw files with embedded DNG gain maps coming out
   wrong with OpenCL. The gain maps of other raw files are now also
   applied the same way with OpenCL as on the CPU.
@@ -1100,6 +1201,9 @@ changes (where available).
   SuperCCD raws, using the scaling interpolator instead of the warp
   interpolator set in the preferences, as the other rotating and
   distorting modules do.
+
+- Fixed workspace deletion ignoring filesystem errors, which could hide
+  an entry that still existed on disk.
 
 - Fixed random dither giving a slightly different noise pattern
   depending on the number of CPU threads. Its noise pattern changed,
@@ -1164,6 +1268,38 @@ changes (where available).
   colored field when an edit made with darktable 4.7 or older had white
   balance at the camera's as-shot or reference multipliers.
 
+- Fixed the history tooltip of a lighttable thumbnail growing taller
+  than the screen and flickering for images with a long history. It
+  now shows the newest 20 items and how many more there are.
+
+- Fixed the normalization values (exposure compensation and black
+  offset) in color calibration's color checker report, which are meant
+  to be set in exposure as-is: they were off when the black level was
+  not zero, and in validation. They are now shown as not available
+  when exposure before color calibration has several instances, is
+  masked or blended, or is in automatic (deflicker) mode, and when the
+  fitted values cannot be set in exposure.
+
+- Fixed darktable freezing when dragging a Bézier handle of a path or
+  AI object mask node whose other handle sits on the node itself.
+
+- Fixed nodes of a drawn path that could not be selected or moved
+  after a large feather was given to a sharp corner where the path
+  turns inward, such as the middle nodes of a sunglasses-shaped path.
+
+- Fixed an issue where darktable internal tags removed from the metadata
+  editor (Xmp.darktable.version_name, Xmp.xmpMM.PreservedFileName) could
+  not be restored.
+
+- Fixed white balance's "user modified" setting showing the minimum
+  temperature and tint when chosen before any white balance edit. The
+  next temperature or tint change then gave a strong color cast.
+  After an undo in any module, or a click on any history item, "user
+  modified" also forgot its earlier values and gave the as-shot white
+  balance.
+
+- Fixed AI raw denoise making Bayer images brighter than the original.
+
 ## Lua
 
 ### API Version
@@ -1188,6 +1324,12 @@ changes (where available).
 - Fixed a crash when a script took more snapshots than the snapshots
   module has slots. Once all slots are in use, `take_snapshot()` now
   takes none and says so, as the take snapshot button already refused.
+
+- Fixed darktable growing sluggish when moving quickly between images
+  in the darkroom with a script that handles `darkroom-image-loaded`.
+  The event no longer fires with `clean` set to false over and over
+  while the previous image is still processing, only once the new
+  image has loaded.
 
 ### New Scripts
 

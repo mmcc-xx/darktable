@@ -50,6 +50,7 @@
 
 #include "common/darktable.h"
 #include "common/imagebuf.h"
+#include "common/math.h"
 
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -158,7 +159,7 @@ static void mat3_mulv(double out[3],
    precision as the GPU kernel. */
 /* ---- fma parity with spektrafilm.cl -------------------------------------
    The dot products and polynomials below use explicit fmaf() in the same
-   nesting as their kernel twins (sf_mat3, sf_mitchell, sf_cubic2d).
+   nesting as their kernel twins (sf_mat3, dt_mitchell_weight, sf_cubic2d).
 
    Not cosmetic. The host honours -ffp-contract=off, so a bare a*b + c*d + e*f
    compiles to separate multiplies and adds; the device compiler ignores
@@ -1917,26 +1918,10 @@ static inline double mitchell_weight(double t)
   return 0.0;
 }
 
-/* float twin of mitchell_weight(), matching spektrafilm.cl's sf_mitchell()
-   term for term (same B/C, same Horner-free expansion, all in float32). The
-   double version above stays for cubic_interp_2d(), which only runs at
-   sim-build time and has no GPU counterpart to agree with. */
-static inline float mitchell_weight_f(float t)
-{
-  const float B = 1.0f / 3.0f, C = 1.0f / 3.0f;
-  const float x = fabsf(t);
-  /* fma-pinned, matching sf_mitchell in spektrafilm.cl */
-  if(x < 1.0f)
-    return (1.0f / 6.0f)
-           * fmaf((12.0f - 9.0f * B - 6.0f * C) * x * x, x,
-                  fmaf((-18.0f + 12.0f * B + 6.0f * C) * x, x, (6.0f - 2.0f * B)));
-  else if(x < 2.0f)
-    return (1.0f / 6.0f)
-           * fmaf((-B - 6.0f * C) * x * x, x,
-                  fmaf((6.0f * B + 30.0f * C) * x, x,
-                       fmaf((-12.0f * B - 48.0f * C), x, (8.0f * B + 24.0f * C))));
-  return 0.0f;
-}
+/* the float weights are dt_mitchell_weight() of common/math.h, shared with
+   the OpenCL kernels. The double version above stays for cubic_interp_2d(),
+   which only runs at sim-build time and has no GPU counterpart to agree
+   with. */
 
 static inline int safe_index(int idx,
                              int L)
@@ -2145,8 +2130,8 @@ static void cubic_interp_2d_f(float out[3],
   float wx[4], wy[4];
   for(int i = 0; i < 4; i++)
   {
-    wx[i] = mitchell_weight_f(xf + 1.0f - i);
-    wy[i] = mitchell_weight_f(yf + 1.0f - i);
+    wx[i] = dt_mitchell_weight(xf + 1.0f - i);
+    wy[i] = dt_mitchell_weight(yf + 1.0f - i);
   }
   float acc[3] = { 0.0f, 0.0f, 0.0f }, wsum = 0.0f;
   for(int i = 0; i < 4; i++)
@@ -4799,7 +4784,13 @@ void sf_sim_expose(const sf_sim_t *sim,
     float *out = raw + px * nch_out;
     float r[3];
     expose_pixel_f(sim->m_in_f, sim->tc_lut_f, sim->tc_n, in, r);
-    for(int c = 0; c < 3; c++) out[c] = r[c] * sim->ev_scale_f;
+    /* negative exposure is not light: the pre-film blurs would spread it as a
+       dark halo over its neighbours, so a single outlier from upstream
+       becomes a black disc the size of the diffusion or halation kernel.
+       Development floors exposure at 0 per pixel anyway (sf_sim_lograw), so
+       pixels no blur reaches are unchanged. Twin of the clamp in
+       spektrafilm_expose. */
+    for(int c = 0; c < 3; c++) out[c] = fmaxf(r[c] * sim->ev_scale_f, 0.0f);
   }
 }
 
@@ -5416,7 +5407,7 @@ void sf_grain_delta_ml(const sf_grain_layers_t *layers,
 
   if(mono)
   {
-    const float dm = (dens[0] + dens[1] + dens[2]) / 3.0f;
+    const float dm = (dens[0] + dens[1] + dens[2]) * DT_ONE_THIRD;
     const float pos = _sf_grain_curve_inverse(&layers->layer_curve_total[0][1], nle, 3, dm);
     float total_abs = 0.0f;
     for(int sl = 0; sl < nsub; sl++)
@@ -5450,44 +5441,45 @@ void sf_grain_delta_ml(const sf_grain_layers_t *layers,
   }
 }
 
-/* Same per-sub-layer sampling as sf_grain_delta_ml, but returns each
- * sub-layer's RAW absolute sample (before dmin subtraction, before
- * summing across sub-layers) into raw_out[0..layers->n-1], so the caller
- * can run the per-sub-layer dye-cloud blur (upstream's
- * layer_particle_model blur_particle) on each one independently before
- * combining -- a spatial blur needs a whole-image buffer per sub-layer,
- * which this single-pixel function can't do itself, so it just hands
- * back the un-combined per-sub-layer values for the caller to buffer,
- * blur, and combine afterward. channel_idx is 1 for mono (matching
- * sf_grain_delta_ml's own convention of using channel 1's curve/params
- * for the achromatic draw) or 0/1/2 for color; seed_ch is the seed
- * component sf_grain_delta_ml adds on top of sl*10 (0 for mono, the
- * real channel index for color) -- kept as a separate parameter rather
- * than reusing channel_idx so the mono case still seeds like sl*10, not
- * (1 + sl*10), matching sf_grain_delta_ml exactly. */
-void sf_grain_raw_samples_ml(const sf_grain_layers_t *layers,
-                             float density,
+/* Same per-sub-layer sampling as sf_grain_delta_ml, split in two so the
+ * caller can run the per-sub-layer dye-cloud blur (upstream's
+ * layer_particle_model blur_particle) on each sub-layer independently before
+ * combining -- a spatial blur needs a whole-image buffer of a sub-layer's
+ * samples, which a single-pixel function can't hold itself.
+ * sf_grain_curve_pos() is the position of `density` on the channel's total
+ * curve, which all sub-layers of a pixel share; sf_grain_raw_sample_sl() is
+ * sub-layer sl's RAW absolute sample at that position (before dmin
+ * subtraction, before summing across sub-layers).
+ * channel_idx is 1 for mono (matching sf_grain_delta_ml's own convention of
+ * using channel 1's curve/params for the achromatic draw) or 0/1/2 for
+ * color; seed_ch is the seed component sf_grain_delta_ml adds on top of
+ * sl*10 (0 for mono, the real channel index for color) -- kept as a separate
+ * parameter rather than reusing channel_idx so the mono case still seeds
+ * like sl*10, not (1 + sl*10), matching sf_grain_delta_ml exactly. */
+float sf_grain_curve_pos(const sf_grain_layers_t *layers,
+                         float density,
+                         int channel_idx)
+{
+  return _sf_grain_curve_inverse(&layers->layer_curve_total[0][channel_idx], SF_NLE, 3, density);
+}
+
+float sf_grain_raw_sample_sl(const sf_grain_layers_t *layers,
+                             float pos,
                              int channel_idx,
                              int seed_ch,
+                             int sl,
                              uint32_t xi,
                              uint32_t yi,
                              float unif_c,
                              float npart_scale,
-                             uint32_t salt,
-                             float *raw_out)
+                             uint32_t salt)
 {
-  const int nsub = layers->n;
   const int nle = SF_NLE;
   const int lstride = SF_GRAIN_MAX_SUBLAYERS * 3;
-  const float pos = _sf_grain_curve_inverse(&layers->layer_curve_total[0][channel_idx], nle, 3,
-                                            density);
-  for(int sl = 0; sl < nsub; sl++)
-  {
-    const float raw = _sf_grain_curve_sample(&layers->layer_curve[0][sl][channel_idx], nle,
-                                             lstride, pos);
-    const float d_abs = raw + (float)layers->layer_dmin[sl][channel_idx];
-    raw_out[sl] = grain_layer_particle(d_abs, (float)layers->layer_dmax[sl][channel_idx],
-                                    (float)layers->layer_npart[sl][channel_idx] * npart_scale,
-                                    unif_c, grain_pixel_seed(xi, yi, (uint32_t)(seed_ch + sl * 10), salt));
-  }
+  const float raw = _sf_grain_curve_sample(&layers->layer_curve[0][sl][channel_idx], nle,
+                                           lstride, pos);
+  const float d_abs = raw + (float)layers->layer_dmin[sl][channel_idx];
+  return grain_layer_particle(d_abs, (float)layers->layer_dmax[sl][channel_idx],
+                              (float)layers->layer_npart[sl][channel_idx] * npart_scale,
+                              unif_c, grain_pixel_seed(xi, yi, (uint32_t)(seed_ch + sl * 10), salt));
 }

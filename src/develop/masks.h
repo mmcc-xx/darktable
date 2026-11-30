@@ -637,7 +637,9 @@ typedef struct dt_masks_form_gui_t
   // panel_selected_formid: the panel's selection, highlighted on the canvas
   //   while nothing is hovered
   // canvas_hover_formid: the shape under the cursor, whose row the panel
-  //   highlights; kept to skip repeated updates
+  //   highlights and which the selection panel shows in place of the
+  //   selection (_canvas_hovered in blend_gui.c); the only copy of the hover,
+  //   INVALID = none
   // solo_formids: shapes soloed or solo-edited in the panel, highlighted
   //   whatever is hovered (_sync_solo_canvas_highlight in blend_gui.c).
   //   NULL = none
@@ -851,16 +853,18 @@ uint8_t *dt_masks_pixel_render(dt_masks_pixel_render_t *r,
                                const float scale);
 void dt_masks_pixel_render_cleanup(dt_masks_pixel_render_t *r);
 // a render a mask was made from: rw x rh at scale, of the frame that
-// dt_masks_pixel_render_init gave as width x height. the pipe puts render
-// pixel j at j / scale (interpolation.c:469, 882), not at (j + 0.5) / scale,
-// and a render rounded down to whole pixels covers a little less than the
-// frame: spread over the whole frame instead, a mask sits half a render pixel
-// right and down, more toward the far edges
+// dt_masks_pixel_render_init gave as width x height for history_end. the
+// pipe puts render pixel j at j / scale (interpolation.c:469, 882), not at
+// (j + 0.5) / scale, and a render rounded down to whole pixels covers a
+// little less than the frame: spread over the whole frame instead, a mask
+// sits half a render pixel right and down, more toward the far edges
 typedef struct dt_masks_pixel_grid_t
 {
   int width, height;
   int rw, rh;
   float scale;
+  // what the render's pipe was set up with, to set up its geometry again
+  int32_t history_end;
 } dt_masks_pixel_grid_t;
 // where a w x h mask covering grid's render edge to edge, as area
 // resampling does and align-corners does not, lands on the preview frame:
@@ -872,8 +876,9 @@ gboolean dt_masks_pixel_grid_to_preview(const dt_masks_pixel_grid_t *grid,
                                         float a[2],
                                         float b[2]);
 // the stored mask resampled onto a w x h grid covering grid's render edge to
-// edge, where dt_masks_pixel_store took it from. FALSE as
-// dt_masks_pixel_grid_to_preview, or when out of memory
+// edge, where dt_masks_pixel_store took it from, through the render's own
+// pipe (dt_masks_pixel_store). FALSE when grid is unset, w or h is not
+// positive, the render's geometry cannot be set up again, or out of memory
 gboolean dt_masks_pixel_to_render(const dt_masks_pixel_cache_t *c,
                                   const dt_masks_pixel_grid_t *grid,
                                   const int w,
@@ -892,9 +897,12 @@ gboolean dt_masks_pixel_store_size(const int mask_w,
                                    int *tw,
                                    int *th);
 // a mask_w x mask_h mask covering grid's render edge to edge, stored at
-// tw x th in input image space, filling *ref. outside the view it keeps old's
-// pixels, if old is given. ref must already be where the form keeps it: a
-// failure after the write would leave an unreferenced entry
+// tw x th in input image space, filling *ref. placed through the render's
+// own pipe, set up again: the preview pipe works on the downscaled mipmap
+// and rounds its crops there, which put a mask several pixels off where a
+// full pipe applies it. outside the render it keeps old's pixels, if old is
+// given. ref must already be where the form keeps it: a failure after the
+// write would leave an unreferenced entry
 gboolean dt_masks_pixel_store(const float *mask,
                               const int mask_w,
                               const int mask_h,
@@ -1161,6 +1169,9 @@ void dt_masks_clear_form_gui(const dt_develop_t *dev);
 void dt_masks_reset_form_gui(void);
 void dt_masks_reset_show_masks_icons(void);
 gboolean dt_masks_cancel_creation(void);
+// drop every reference the mask canvas state holds to `module`, before its GUI
+// or the module itself goes away
+void dt_masks_forget_module(struct dt_iop_module_t *module);
 
 gboolean dt_masks_events_mouse_moved(struct dt_iop_module_t *module,
                                      const float x,

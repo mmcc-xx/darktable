@@ -137,6 +137,7 @@ FILE(GLOB SOURCE_FILES
   "develop/masks/brush.c"
   "develop/masks/check.c"
   "develop/masks/circle.c"
+  "develop/masks/detail.c"
   "develop/masks/ellipse.c"
   "develop/masks/gradient.c"
   "develop/masks/object.c"
@@ -1255,6 +1256,9 @@ set_property(SOURCE "common/interpolation.c" APPEND PROPERTY
 # The pipeline's colorspace conversions must round like the OpenCL
 # kernels in colorspaces.cl, which do not contract to fma.
 set_property(SOURCE "common/iop_profile.c" APPEND PROPERTY
+  COMPILE_OPTIONS -fno-fast-math -ffp-contract=off)
+
+set_property(SOURCE "develop/masks/detail.c" APPEND PROPERTY
   COMPILE_OPTIONS -fno-fast-math -ffp-contract=off)
 
 # cmake implicitly sets GENERATED on the source file in the directory of the custom command

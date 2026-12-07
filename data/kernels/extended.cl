@@ -41,7 +41,7 @@ graduatedndp (read_only image2d_t in,
 
   float len = length_base + y*length_inc_y + x*length_inc_x;
   float dens = dtcl_exp2(density * clipf(0.5f + len));
-  pixel = pixel / (color + ((float4)1.0f - color) * (float4)dens);
+  pixel = fp32_div_4(pixel, (float4)(color + ((float4)1.0f - color) * (float4)dens));
   write_ipixel(out, (int2)(x, y), pixel);
 }
 
@@ -116,7 +116,7 @@ relight (read_only image2d_t in, write_only image2d_t out, const int width, cons
   if(isnan(gauss) || isinf(gauss))
     gauss = 0.0f;
 
-  float relight = 1.0f / exp2(-ev * clipf(gauss));
+  float relight = dtcl_recip(exp2(-ev * clipf(gauss)));
 
   if(isnan(relight) || isinf(relight))
     relight = 1.0f;
@@ -501,7 +501,7 @@ global_tonemap_reinhard (read_only image2d_t in, write_only image2d_t out, const
 
   const float l = pixel.x * 0.01f;
 
-  pixel.x = 100.0f * (l/(1.0f + l));
+  pixel.x = 100.0f * (fp32_div(l, 1.0f + l));
 
   write_imagef (out, (int2)(x, y), pixel);
 }
@@ -526,8 +526,7 @@ global_tonemap_drago (read_only image2d_t in, write_only image2d_t out, const in
   float4 pixel = Areadpixel(in, x, y);
 
   const float lw = pixel.x * 0.01f;
-
-  pixel.x = 100.0f * (ldc * dtcl_log(fmax(eps, lw + 1.0f)) / dtcl_log(fmax(eps, 2.0f + (dtcl_pow(lw/lwmax,bl)) * 8.0f)));
+  pixel.x = 100.0f * fp32_div(ldc * dtcl_log(fmax(eps, lw + 1.0f)), dtcl_log(fmax(eps, 2.0f + (dtcl_pow(fp32_div(lw, lwmax),bl)) * 8.0f)));
 
   write_imagef (out, (int2)(x, y), pixel);
 }
@@ -545,10 +544,8 @@ global_tonemap_filmic (read_only image2d_t in, write_only image2d_t out, const i
 
   float4 pixel = Areadpixel(in, x, y);
 
-  const float l = pixel.x * 0.01f;
-  const float m = fmax(0.0f, l - 0.004f);
-
-  pixel.x = 100.0f * ((m*(6.2f*m+0.5f))/(m*(6.2f*m+1.7f)+0.06f));
+  const float m = fmax(0.0f, pixel.x * 0.01f - 0.004f);
+  pixel.x = 100.0f * fp32_div(m*(6.2f*m+0.5f), m*(6.2f*m+1.7f)+0.06f);
 
   write_imagef (out, (int2)(x, y), pixel);
 }
@@ -566,13 +563,13 @@ get_clusters(const float4 col, const int n, global float2 *mean, float *weight)
   for(int k=0; k<n; k++)
   {
     const float dist2 = (col.y-mean[k].x)*(col.y-mean[k].x) + (col.z-mean[k].y)*(col.z-mean[k].y);  // dist^2
-    weight[k] = dist2 > 1.0e-6f ? 1.0f/dist2 : -1.0f;                                                // direct hits marked as -1
+    weight[k] = dist2 > 1.0e-6f ? dtcl_recip(dist2) : -1.0f;                                                // direct hits marked as -1
     if(dist2 < mdist) mdist = dist2;
   }
   if(mdist < 1.0e-6f) for(int k=0; k<n; k++) weight[k] = weight[k] < 0.0f ? 1.0f : 0.0f;             // correction in case of direct hits
   float sum = 0.0f;
   for(int k=0; k<n; k++) sum += weight[k];
-  if(sum > 0.0f) for(int k=0; k<n; k++) weight[k] /= sum;
+  if(sum > 0.0f) for(int k=0; k<n; k++) weight[k] = fp32_div(weight[k], sum);
 }
 
 kernel void
@@ -584,9 +581,9 @@ colormapping_histogram (read_only image2d_t in, write_only image2d_t out, const 
 
   if(x >= width || y >= height) return;
 
-  const float L = read_imagef(in, sampleri, (int2)(x, y)).x;
+  const float L = Areadsingle(in, x, y);
 
-  float dL = 0.5f*((L * (1.0f - equalization) + source_ihist[target_hist[(int)clamp(HISTN*L/100.0f, 0.0f, (float)HISTN-1.0f)]] * equalization) - L) + 50.0f;
+  float dL = 0.5f*((L * (1.0f - equalization) + source_ihist[target_hist[(int)clamp(fp32_div(HISTN*L, 100.0f), 0.0f, (float)HISTN-1.0f)]] * equalization) - L) + 50.0f;
   dL = clamp(dL, 0.0f, 100.0f);
 
   write_imagef (out, (int2)(x, y), (float4)(dL, 0.0f, 0.0f, 0.0f));
@@ -602,7 +599,7 @@ colormapping_mapping (read_only image2d_t in, read_only image2d_t tmp, write_onl
   if(x >= width || y >= height) return;
 
   float4 ipixel = Areadpixel(in, x, y);
-  const float dL = readpixel(tmp, x, y).x;
+  const float dL = Areadsingle(tmp, x, y);
   float weight[MAXN];
   float4 opixel = (float4)0.0f;
 
@@ -955,7 +952,7 @@ colorbalancergb (read_only image2d_t in, write_only image2d_t out,
     float4 JCH = xyY_to_dt_UCS_JCH(xyY, L_white);
     float4 HCB = dt_UCS_JCH_to_HCB(JCH);
 
-    const float radius = hypot(HCB.y, HCB.z);
+    const float radius = hypot_refined(HCB.y, HCB.z);
     const float sin_T = (radius > 0.f) ? HCB.y / radius : 0.f;
     const float cos_T = (radius > 0.f) ? HCB.z / radius : 0.f;
     const float M_rot_inv[2][2] = { { cos_T,  sin_T }, { -sin_T, cos_T } };
@@ -968,7 +965,7 @@ colorbalancergb (read_only image2d_t in, write_only image2d_t out,
     float a = fmax(1.f + saturation_global + dot(opacities, saturation), 0.f);
     const float b = fmax(1.f + brilliance_global + dot(opacities, brilliance), 0.f);
 
-    const float max_a = hypot(P, W) / P;
+    const float max_a = hypot_refined(P, W) / P;
     a = soft_clip(a, 0.5f * max_a, max_a);
 
     const float P_prime = (a - 1.f) * P;
@@ -981,7 +978,7 @@ colorbalancergb (read_only image2d_t in, write_only image2d_t out,
 
     // Gamut mapping
     const float max_colorfulness = lookup_gamut(gamut_lut, JCH.z); // WARNING : this is M²
-    const float max_chroma = 15.932993652962535f * dtcl_pow(JCH.x * L_white, 0.6523997524738018f) * dtcl_pow(max_colorfulness, 0.6007557017508491f) / L_white;
+    const float max_chroma = fp32_div((15.932993652962535f * dtcl_pow(JCH.x * L_white, 0.6523997524738018f)) * dtcl_pow(max_colorfulness, 0.6007557017508491f), L_white);
     const float4 JCH_gamut_boundary = { JCH.x, max_chroma, JCH.z, 0.f };
     const float4 HSB_gamut_boundary = dt_UCS_JCH_to_HSB(JCH_gamut_boundary);
 

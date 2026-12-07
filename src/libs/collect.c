@@ -75,6 +75,10 @@ typedef struct dt_lib_collect_rule_t
   GtkWidget *text;
   GtkWidget *button;
   gboolean typing;
+  // set when the entry was filled by a row selection instead of typing; keeps
+  // plain refreshes from filtering the display on that value until the user
+  // actually types
+  gboolean skip_display_filter;
   gchar *searchstring;
   gboolean startwildcard;
   gboolean sensitive;
@@ -1180,52 +1184,45 @@ static gboolean tree_match_string(GtkTreeModel *model,
 {
   dt_lib_collect_rule_t *dr = (dt_lib_collect_rule_t *)data;
   gchar *str = NULL;
-  gboolean cur_state, visible;
+  gboolean visible;
 
-  gtk_tree_model_get(model, iter,
-                     DT_LIB_COLLECT_COL_PATH, &str,
-                     DT_LIB_COLLECT_COL_VISIBLE, &cur_state, -1);
+  gtk_tree_model_get(model, iter, DT_LIB_COLLECT_COL_PATH, &str, -1);
 
-  if(dr->typing == FALSE && !cur_state)
+  // the entry holds a typed search string or a selected node; both filter the
+  // display, so a plain refresh must not restore previously hidden rows
+  gchar *haystack = dr->sensitive ? g_strdup(str) : g_utf8_strdown(str, -1);
+  const int property = _combo_get_active_collection(dr->combo);
+  if(_is_time_property(property) || property == DT_COLLECTION_PROP_DAY)
   {
+    // handle of numeric value, which can have some operator before the text
     visible = TRUE;
-  }
-  else
-  {
-    gchar *haystack = dr->sensitive ? g_strdup(str) : g_utf8_strdown(str, -1);
-    const int property = _combo_get_active_collection(dr->combo);
-    if(_is_time_property(property) || property == DT_COLLECTION_PROP_DAY)
+    if(dr->datetime_range.nb1)
     {
-      // handle of numeric value, which can have some operator before the text
-      visible = TRUE;
-      if(dr->datetime_range.nb1)
-      {
-        const GTimeSpan nb = dt_datetime_exif_to_gtimespan(haystack);
+      const GTimeSpan nb = dt_datetime_exif_to_gtimespan(haystack);
 
-        if(!dr->datetime_range.operator)
-          visible = (nb >= dr->datetime_range.nb1 && nb <= dr->datetime_range.nb2);
-        else if(strcmp(dr->datetime_range.operator, ">") == 0)
-          visible = (nb > dr->datetime_range.nb1);
-        else if(strcmp(dr->datetime_range.operator, ">=") == 0)
-          visible = (nb >= dr->datetime_range.nb1);
-        else if(strcmp(dr->datetime_range.operator, "<") == 0)
-          visible = (nb < dr->datetime_range.nb1);
-        else if(strcmp(dr->datetime_range.operator, "<=") == 0)
-          visible = (nb <= dr->datetime_range.nb1);
-        else if(strcmp(dr->datetime_range.operator, "<>") == 0)
-          visible = (nb != dr->datetime_range.nb1);
-        else if(dr->datetime_range.nb2)
-          visible = (nb >= dr->datetime_range.nb1 && nb <= dr->datetime_range.nb2);
-      }
+      if(!dr->datetime_range.operator)
+        visible = (nb >= dr->datetime_range.nb1 && nb <= dr->datetime_range.nb2);
+      else if(strcmp(dr->datetime_range.operator, ">") == 0)
+        visible = (nb > dr->datetime_range.nb1);
+      else if(strcmp(dr->datetime_range.operator, ">=") == 0)
+        visible = (nb >= dr->datetime_range.nb1);
+      else if(strcmp(dr->datetime_range.operator, "<") == 0)
+        visible = (nb < dr->datetime_range.nb1);
+      else if(strcmp(dr->datetime_range.operator, "<=") == 0)
+        visible = (nb <= dr->datetime_range.nb1);
+      else if(strcmp(dr->datetime_range.operator, "<>") == 0)
+        visible = (nb != dr->datetime_range.nb1);
+      else if(dr->datetime_range.nb2)
+        visible = (nb >= dr->datetime_range.nb1 && nb <= dr->datetime_range.nb2);
     }
-    else if(!dr->searchstring || !dr->searchstring[0])
-      visible = TRUE;
-    else if(dr->startwildcard)
-      visible = g_strrstr(haystack, dr->searchstring) != NULL;
-    else
-      visible = g_str_has_prefix(haystack, dr->searchstring);
-    g_free(haystack);
   }
+  else if(!dr->searchstring || !dr->searchstring[0])
+    visible = TRUE;
+  else if(dr->startwildcard)
+    visible = g_strrstr(haystack, dr->searchstring) != NULL;
+  else
+    visible = g_str_has_prefix(haystack, dr->searchstring);
+  g_free(haystack);
 
   g_free(str);
 
@@ -2027,14 +2024,20 @@ static void _tree_view(dt_lib_collect_rule_t *dr)
     ? g_strdup(gtk_entry_get_text(GTK_ENTRY(dr->text)))
     : g_utf8_strdown(gtk_entry_get_text(GTK_ENTRY(dr->text)), -1);
 
-  if(g_str_has_suffix(needle, "%"))
+  // selected nodes carry sub-hierarchy suffixes (`*`, `|%`) which the query
+  // expands; strip them for display matching, which uses prefix/substring
+  if(g_str_has_suffix(needle, "|%"))
+    needle[strlen(needle) - 2] = '\0';
+  else if(g_str_has_suffix(needle, "*") || g_str_has_suffix(needle, "%"))
     needle[strlen(needle) - 1] = '\0';
   dr->startwildcard = needle[0] == '%';
   dr->searchstring =  needle[0] == '%' ? &needle[1] : needle;
   dr->expanded_path = NULL;
 
-  // if needed, we restrict the tree to matching entries
-  if(dr->typing)
+  // restrict the tree to matching entries; the entry text filters the display
+  // whether we are typing or merely refreshing; a row selection fills the
+  // entry with its own name and must not collapse the tree to a single entry
+  if(dr->typing || !dr->skip_display_filter)
     tree_set_visibility(model, dr);
 
   if(!needle[0]) {} // do nothing
@@ -2693,25 +2696,28 @@ static void _list_view(dt_lib_collect_rule_t *dr)
   }
 
   // if needed, we restrict the tree to matching entries
-  if(dr->typing
-     && (property == DT_COLLECTION_PROP_CAMERA
-         || property == DT_COLLECTION_PROP_FILENAME
-         || property == DT_COLLECTION_PROP_FILMROLL
-         || property == DT_COLLECTION_PROP_LENS
-         || property == DT_COLLECTION_PROP_APERTURE
-         || property == DT_COLLECTION_PROP_FOCAL_LENGTH
-         || property == DT_COLLECTION_PROP_ISO
-         || property == DT_COLLECTION_PROP_MODULE
-         || property == DT_COLLECTION_PROP_ORDER
-         || property == DT_COLLECTION_PROP_RATING
-         || property >= DT_COLLECTION_PROP_METADATA_OFFSET))
+  if(property == DT_COLLECTION_PROP_CAMERA
+     || property == DT_COLLECTION_PROP_FILENAME
+     || property == DT_COLLECTION_PROP_FILMROLL
+     || property == DT_COLLECTION_PROP_LENS
+     || property == DT_COLLECTION_PROP_APERTURE
+     || property == DT_COLLECTION_PROP_FOCAL_LENGTH
+     || property == DT_COLLECTION_PROP_ISO
+     || property == DT_COLLECTION_PROP_MODULE
+     || property == DT_COLLECTION_PROP_ORDER
+     || property == DT_COLLECTION_PROP_RATING
+     || property >= DT_COLLECTION_PROP_METADATA_OFFSET)
   {
     gchar *needle = g_utf8_strdown(gtk_entry_get_text(GTK_ENTRY(dr->text)), -1);
     if(g_str_has_suffix(needle, "%"))
       needle[strlen(needle) - 1] = '\0';
 
     dr->searchstring = needle;
-    gtk_tree_model_foreach(model, (GtkTreeModelForeachFunc)list_match_string, dr);
+    // a row selection fills the entry with its name; filtering on that would
+    // collapse the list to a single row, so only filter while typing or when
+    // the entry was not auto-filled by a selection
+    if(dr->typing || !dr->skip_display_filter)
+      gtk_tree_model_foreach(model, (GtkTreeModelForeachFunc)list_match_string, dr);
     dr->searchstring = NULL;
     g_free(needle);
   }
@@ -2898,6 +2904,11 @@ static void _lib_collect_gui_update(dt_lib_module_t *self)
       g_signal_handlers_block_matched(d->rule[i].text,
                                       G_SIGNAL_MATCH_FUNC, 0, 0, NULL,
                                       entry_changed, NULL);
+      // replaced content (preset, history, load) is a fresh search choice and
+      // filters the display again; unchanged content keeps its provenance so a
+      // darkroom roundtrip does not filter on an auto-filled value
+      if(g_strcmp0(gtk_entry_get_text(GTK_ENTRY(d->rule[i].text)), text) != 0)
+        d->rule[i].skip_display_filter = FALSE;
       gtk_entry_set_text(GTK_ENTRY(d->rule[i].text), text);
       gtk_editable_set_position(GTK_EDITABLE(d->rule[i].text), -1);
       g_signal_handlers_unblock_matched(d->rule[i].text,
@@ -3050,7 +3061,8 @@ static gchar *_folder_plain_path(const char *text)
 // When a filesystem operation (move/delete/erase) removes the film roll or
 // folder the active rule points at, repoint it at the closest still existing
 // entry instead of letting the collection module collapse back to the tree
-// root. The selection is left untouched while its target still exists.
+// root. Selections whose target still exists, and free-form search strings
+// that are no path at all, are left untouched.
 // Returns TRUE if the rule's stored value was changed.
 static gboolean _fixup_stale_selection(dt_lib_collect_t *d)
 {
@@ -3081,6 +3093,16 @@ static gboolean _fixup_stale_selection(dt_lib_collect_t *d)
   }
 
   gchar *folder = _folder_plain_path(text);
+
+  // a free-form search string with a wildcard (e.g. "%007") is no path; only
+  // selections from the tree store absolute paths
+  if(!g_path_is_absolute(folder))
+  {
+    g_free(folder);
+    g_free(text);
+    return FALSE;
+  }
+
   gboolean changed = FALSE;
 
   // a folder node survives as long as a film roll lives at or under it, so we
@@ -3311,6 +3333,10 @@ static void row_activated_with_event(GtkTreeView *view,
                                     G_SIGNAL_MATCH_FUNC, 0, 0, NULL, entry_changed, NULL);
   g_free(text);
 
+  // the entry was just filled from the selected row, not typed; keep the
+  // display unfiltered until the user actually types, so a later refresh
+  // (e.g. returning from darkroom) does not collapse the list to one row
+  d->rule[active].skip_display_filter = TRUE;
   if(item == DT_COLLECTION_PROP_TAG
      || (item == DT_COLLECTION_PROP_FOLDERS && !force_update_view)
      || item == DT_COLLECTION_PROP_DAY
@@ -3422,6 +3448,8 @@ static void entry_changed(GtkEntry *entry,
                           dt_lib_collect_rule_t *dr)
 {
   dr->typing = TRUE;
+  // the entry now holds user-typed text, so plain refreshes may filter on it
+  dr->skip_display_filter = FALSE;
   update_view(dr);
 }
 
@@ -3806,6 +3834,7 @@ static void _menuitem_clear(GSimpleAction *simple,
     dt_conf_set_int("plugins/lighttable/collect/item0", 0);
     dt_conf_set_string("plugins/lighttable/collect/string0", "");
     d->typing = FALSE;
+    d->skip_display_filter = FALSE;
   }
   // move up all still active rules by one.
   for(int i = d->num; i < MAX_RULES - 1; i++)
@@ -3825,9 +3854,13 @@ static void _menuitem_clear(GSimpleAction *simple,
       dt_conf_set_int(confname, item);
       snprintf(confname, sizeof(confname), "plugins/lighttable/collect/string%1d", i);
       dt_conf_set_string(confname, string);
+      // the flag travels with its content, like the conf values above
+      m->rule[i].skip_display_filter = m->rule[i + 1].skip_display_filter;
       g_free(string);
     }
   }
+  // the vacated top slot gets no content; start neutral
+  m->rule[MAX_RULES - 1].skip_display_filter = FALSE;
 
   c->view_rule = -1;
   dt_collection_update_query(darktable.collection,
